@@ -17,6 +17,7 @@ import hashlib
 import os
 import struct
 import sys
+import zlib
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 IEND_BYTES = b"\x00\x00\x00\x00IEND\xaeB`\x82"
@@ -52,6 +53,32 @@ def png_size(data):
     return width, height
 
 
+def check_chunks(data):
+    """Walk every PNG chunk, checking lengths and CRCs, and make sure
+    the file ends exactly at the IEND chunk (no truncation, no trailing
+    bytes)."""
+    pos = 8
+    while pos < len(data):
+        if pos + 8 > len(data):
+            die("truncated chunk header at offset %d" % pos)
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        ctype = data[pos + 4:pos + 8]
+        if pos + 12 + length > len(data):
+            die("truncated %s chunk" % ctype.decode("latin1"))
+        stored = struct.unpack(
+            ">I", data[pos + 8 + length:pos + 12 + length])[0]
+        actual = zlib.crc32(ctype + data[pos + 8:pos + 8 + length]) \
+            & 0xFFFFFFFF
+        if stored != actual:
+            die("bad CRC in %s chunk" % ctype.decode("latin1"))
+        pos += 12 + length
+        if ctype == b"IEND":
+            if pos != len(data):
+                die("trailing bytes after IEND")
+            return
+    die("no IEND chunk found")
+
+
 def check_png(data):
     if not data.startswith(PNG_SIGNATURE):
         die("bad PNG signature")
@@ -64,6 +91,7 @@ def check_png(data):
     if width > PIXEL_LIMIT or height > PIXEL_LIMIT:
         die("image is %dx%d, over the %d px limit"
             % (width, height, PIXEL_LIMIT))
+    check_chunks(data)
     return width, height
 
 
